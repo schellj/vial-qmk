@@ -53,3 +53,10 @@
 #define POINTING_DEVICE_TASK_THROTTLE_MS 1
 #define CHARYBDIS_CONFIG_DUAL_SYNC
 #define PMW3360_LIFTOFF_DISTANCE 0x02 //default 0x02, 2mm liftoff distance
+
+//auto mouse layer: moving a trackball temporarily activates the mouse layer
+#define POINTING_DEVICE_AUTO_MOUSE_ENABLE
+#define AUTO_MOUSE_DEFAULT_LAYER 1
+
+// The slave half needs the layer state to drive its own layer indicator LEDs.
+#define SPLIT_LAYER_STATE_ENABLE

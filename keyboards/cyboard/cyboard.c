@@ -447,6 +447,25 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
     return true;
 }
 
+#    ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+/**
+ * \brief Treat the trackball keycodes as mouse keys for the auto mouse layer.
+ *
+ * Without this the auto mouse layer can turn off while one of these is held,
+ * so the release resolves on a different layer and never reaches
+ * `process_record_kb` -- leaving momentary drag-scroll/sniping stuck on.
+ */
+bool is_mouse_record_kb(uint16_t keycode, keyrecord_t* record) {
+#        ifndef NO_CHARYBDIS_KEYCODES
+    switch (keycode) {
+        case LEFT_POINTER_DEFAULT_DPI_FORWARD ... POINTER_HOME:
+            return true;
+    }
+#        endif // !NO_CHARYBDIS_KEYCODES
+    return is_mouse_record_user(keycode, record);
+}
+#    endif // POINTING_DEVICE_AUTO_MOUSE_ENABLE
+
 
 void eeconfig_init_kb(void) {
     // Initialize with different defaults: left hand scroll, right hand point
@@ -498,6 +517,10 @@ void keyboard_post_init_kb(void) {
     maybe_update_pointing_device_cpi(&g_charybdis_config_right, false);
 #    ifdef CHARYBDIS_CONFIG_DUAL_SYNC
     transaction_register_rpc(RPC_ID_KB_CONFIG_DUAL_SYNC, charybdis_config_dual_sync_handler);
+#    endif
+#    ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+    // Not enabled by default: the auto mouse context initializes is_enabled to false.
+    set_auto_mouse_enable(true);
 #    endif
     keyboard_post_init_user();
 }
@@ -586,3 +609,60 @@ void housekeeping_task_kb(void) {
 
 
 #endif     // POINTING_DEVICE_ENABLE
+
+#if defined(RGB_MATRIX_ENABLE) && defined(POINTING_DEVICE_AUTO_MOUSE_ENABLE)
+bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
+    if (!rgb_matrix_indicators_advanced_user(led_min, led_max)) {
+        return false;
+    }
+    // Drive both cases so the selected Vial effect never shows through. Note
+    // that rgb_matrix_task skips indicators when the mode is None or lighting
+    // is disabled, so any solid effect has to stay selected in Vial.
+    const bool  on_mouse_layer = get_highest_layer(layer_state | default_layer_state) == get_auto_mouse_layer();
+    // Full-scale blue ignores the configured brightness cap, which draws
+    // enough current to sag the LED rail on a full board.
+    const rgb_t rgb            = on_mouse_layer ? hsv_to_rgb((hsv_t){170, 255, RGB_MATRIX_MAXIMUM_BRIGHTNESS}) : (rgb_t){0, 0, 0};
+    for (uint8_t i = led_min; i < led_max; i++) {
+        rgb_matrix_set_color(i, rgb.r, rgb.g, rgb.b);
+    }
+    return true;
+}
+#endif // RGB_MATRIX_ENABLE && POINTING_DEVICE_AUTO_MOUSE_ENABLE
+
+#ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+/**
+ * \brief Latch the auto mouse layer on until a key turns it off.
+ *
+ * The stock activation only holds the layer for AUTO_MOUSE_TIME after the last
+ * motion. Toggling instead makes `is_auto_mouse_active()` stay true, which
+ * suppresses both the timeout and the non-mouse-keypress reset.
+ */
+bool auto_mouse_activation(report_mouse_t mouse_report) {
+    static total_mouse_movement_t total = {0};
+
+    if (get_auto_mouse_toggle()) {
+        total = (total_mouse_movement_t){0};
+        return true;
+    }
+    total.x += mouse_report.x;
+    total.y += mouse_report.y;
+    total.h += mouse_report.h;
+    total.v += mouse_report.v;
+    if (abs(total.x) > AUTO_MOUSE_THRESHOLD || abs(total.y) > AUTO_MOUSE_THRESHOLD || abs(total.h) > AUTO_MOUSE_THRESHOLD || abs(total.v) > AUTO_MOUSE_THRESHOLD || mouse_report.buttons) {
+        total = (total_mouse_movement_t){0};
+        auto_mouse_toggle();
+        return true;
+    }
+    return false;
+}
+
+layer_state_t layer_state_set_kb(layer_state_t state) {
+    state = layer_state_set_user(state);
+    // Any way of leaving the layer clears the latch, otherwise the next
+    // pointing device task would turn it straight back on.
+    if (get_auto_mouse_toggle() && !(state & ((layer_state_t)1 << get_auto_mouse_layer()))) {
+        auto_mouse_toggle();
+    }
+    return state;
+}
+#endif // POINTING_DEVICE_AUTO_MOUSE_ENABLE
