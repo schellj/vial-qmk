@@ -51,6 +51,14 @@
 #        define CHARYBDIS_DRAGSCROLL_BUFFER_SIZE 6
 #    endif // !CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
 
+#    ifndef CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X
+#        define CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
+#    endif // !CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X
+
+#    ifndef CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y
+#        define CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
+#    endif // !CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y
+
 typedef union {
     uint8_t raw;
     struct {
@@ -280,9 +288,53 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
  *
  * Implement drag-scroll.
  */
+// Pointer acceleration, in 8.8 fixed point: reports slower than the threshold
+// pass through untouched, faster ones are scaled by 1 + gain per unit of speed
+// above it, up to the maximum multiplier.
+#    ifndef CYBOARD_ACCEL_THRESHOLD
+#        define CYBOARD_ACCEL_THRESHOLD 4
+#    endif
+#    ifndef CYBOARD_ACCEL_GAIN
+#        define CYBOARD_ACCEL_GAIN 58
+#    endif
+#    ifndef CYBOARD_ACCEL_MAX
+#        define CYBOARD_ACCEL_MAX 1024
+#    endif
+
+#    ifdef MOUSE_EXTENDED_REPORT
+#        define CYBOARD_ACCEL_REPORT_MAX 32767
+#    else
+#        define CYBOARD_ACCEL_REPORT_MAX 127
+#    endif
+
+static mouse_xy_report_t charybdis_scale_axis(mouse_xy_report_t value, uint32_t factor) {
+    int32_t scaled = ((int32_t)value * (int32_t)factor) / 256;
+    if (scaled > CYBOARD_ACCEL_REPORT_MAX) scaled = CYBOARD_ACCEL_REPORT_MAX;
+    if (scaled < -CYBOARD_ACCEL_REPORT_MAX) scaled = -CYBOARD_ACCEL_REPORT_MAX;
+    return (mouse_xy_report_t)scaled;
+}
+
+static void charybdis_apply_acceleration(report_mouse_t* mouse_report, bool is_left) {
+    // Drag-scroll and sniping both want the raw, unscaled deltas.
+    if (charybdis_get_pointer_dragscroll_enabled(is_left) || charybdis_get_pointer_sniping_enabled(is_left)) {
+        return;
+    }
+    const int16_t speed = abs(mouse_report->x) + abs(mouse_report->y);
+    if (speed <= CYBOARD_ACCEL_THRESHOLD) {
+        return;
+    }
+    uint32_t factor = 256 + (uint32_t)(speed - CYBOARD_ACCEL_THRESHOLD) * CYBOARD_ACCEL_GAIN;
+    if (factor > CYBOARD_ACCEL_MAX) {
+        factor = CYBOARD_ACCEL_MAX;
+    }
+    mouse_report->x = charybdis_scale_axis(mouse_report->x, factor);
+    mouse_report->y = charybdis_scale_axis(mouse_report->y, factor);
+}
+
 static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is_left) {
     static int16_t scroll_buffer_x = 0;
     static int16_t scroll_buffer_y = 0;
+    charybdis_apply_acceleration(mouse_report, is_left);
     if (charybdis_get_pointer_dragscroll_enabled(is_left)) {
 #    ifdef CHARYBDIS_DRAGSCROLL_REVERSE_X
         scroll_buffer_x -= mouse_report->x;
@@ -296,11 +348,11 @@ static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is
 #    endif // CHARYBDIS_DRAGSCROLL_REVERSE_Y
         mouse_report->x = 0;
         mouse_report->y = 0;
-        if (abs(scroll_buffer_x) > CHARYBDIS_DRAGSCROLL_BUFFER_SIZE) {
+        if (abs(scroll_buffer_x) > CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X) {
             mouse_report->h = scroll_buffer_x > 0 ? 1 : -1;
             scroll_buffer_x = 0;
         }
-        if (abs(scroll_buffer_y) > CHARYBDIS_DRAGSCROLL_BUFFER_SIZE) {
+        if (abs(scroll_buffer_y) > CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y) {
             mouse_report->v = scroll_buffer_y > 0 ? 1 : -1;
             scroll_buffer_y = 0;
         }
