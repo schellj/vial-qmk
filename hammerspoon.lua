@@ -1,0 +1,30 @@
+hs.allowAppleScript(true)
+hs.ipc.cliInstall()
+
+local hyper = {'cmd', 'alt', 'ctrl', 'shift'}
+
+local function warpMouseToWindowCenter()
+    local win = hs.window.focusedWindow()
+    local target = win and win:frame().center or hs.screen.mainScreen():frame().center
+    hs.mouse.absolutePosition(target)
+end
+
+-- Screens are ordered left to right by position, so the bindings stay stable
+-- across reboots and cable swaps.
+local function screensLeftToRight()
+    local screens = hs.screen.allScreens()
+    table.sort(screens, function(a, b) return a:frame().x < b:frame().x end)
+    return screens
+end
+
+local function warpMouseToScreen(index)
+    local screen = screensLeftToRight()[index]
+    if screen then
+        hs.mouse.absolutePosition(screen:frame().center)
+    end
+end
+
+hs.hotkey.bind(hyper, 'f13', warpMouseToWindowCenter)
+hs.hotkey.bind(hyper, 'f14', function() warpMouseToScreen(1) end)
+hs.hotkey.bind(hyper, 'f15', function() warpMouseToScreen(2) end)
+hs.hotkey.bind(hyper, 'f16', function() warpMouseToScreen(3) end)
