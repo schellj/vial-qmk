@@ -1,0 +1,45 @@
+{
+  "$schema" : "https:\/\/schema.linearmouse.app\/0.11.4",
+  "schemes" : [
+    {
+      "if" : {
+        "device" : {
+          "category" : "mouse",
+          "productID" : "0x0",
+          "productName" : "Imprint",
+          "serialNumber" : "vial:f64c2b3c",
+          "vendorID" : "0x4359"
+        }
+      },
+      "pointer" : {
+        "disableAcceleration" : true,
+        "speed" : 0
+      },
+      "scrolling" : {
+        "acceleration" : 1,
+        "distance" : 1,
+        "smoothed" : {
+          "enabled" : false
+        },
+        "speed" : 0
+      }
+    },
+    {
+      "if" : {
+        "app" : "org.mozilla.firefox",
+        "device" : {
+          "category" : "mouse",
+          "productID" : "0x0",
+          "productName" : "Imprint",
+          "serialNumber" : "vial:f64c2b3c",
+          "vendorID" : "0x4359"
+        }
+      },
+      "scrolling" : {
+        "distance" : {
+          "vertical" : 2
+        }
+      }
+    }
+  ]
+}
