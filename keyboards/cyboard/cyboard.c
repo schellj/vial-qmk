@@ -42,7 +42,9 @@
 #        define CHARYBDIS_SNIPING_DPI_CONFIG_STEP 100
 #    endif // CHARYBDIS_SNIPING_DPI_CONFIG_STEP
 
-// Fixed DPI for drag-scroll.
+// Reference DPI the buffer sizes below are calibrated against. Drag-scroll no
+// longer reprograms the sensor, so the thresholds are scaled by the ratio of the
+// live CPI to this value instead.
 #    ifndef CHARYBDIS_DRAGSCROLL_DPI
 #        define CHARYBDIS_DRAGSCROLL_DPI 100
 #    endif // CHARYBDIS_DRAGSCROLL_DPI
@@ -89,6 +91,9 @@ typedef union {
 static charybdis_config_t g_charybdis_config = {0};
 static charybdis_config_t g_charybdis_config_left = {0};
 static charybdis_config_t g_charybdis_config_right = {0};
+
+static int16_t g_scroll_buffer_x = 0;
+static int16_t g_scroll_buffer_y = 0;
 
 // EEPROM write debouncing
 static uint32_t g_eeprom_write_timer = 0;
@@ -168,15 +173,19 @@ static uint16_t get_pointer_sniping_dpi(charybdis_config_t* config) {
     return (uint16_t)config->pointer_sniping_dpi * CHARYBDIS_SNIPING_DPI_CONFIG_STEP + CHARYBDIS_MINIMUM_SNIPING_DPI;
 }
 
-/** \brief Set the appropriate DPI for the input config and specify the side. */
+/** \brief Return the CPI the sensor is actually programmed to. */
+static uint16_t get_live_cpi(charybdis_config_t* config) {
+    return config->is_sniping_enabled ? get_pointer_sniping_dpi(config) : get_pointer_default_dpi(config);
+}
+
+/**
+ * \brief Set the appropriate DPI for the input config and specify the side.
+ *
+ * Drag-scroll deliberately does not change CPI: reprogramming the sensor on
+ * every hold could leave it reporting no motion until the next write.
+ */
 static void maybe_update_pointing_device_cpi(charybdis_config_t* config, bool is_left) {
-    if (config->is_dragscroll_enabled) {
-        pointing_device_set_cpi_on_side(is_left, CHARYBDIS_DRAGSCROLL_DPI);
-    } else if (config->is_sniping_enabled) {
-        pointing_device_set_cpi_on_side(is_left, get_pointer_sniping_dpi(config));
-    } else {
-        pointing_device_set_cpi_on_side(is_left, get_pointer_default_dpi(config));
-    }
+    pointing_device_set_cpi_on_side(is_left, get_live_cpi(config));
 }
 
 /**
@@ -276,8 +285,12 @@ void charybdis_set_pointer_dragscroll_enabled(bool enable, bool is_left) {
 void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left, bool persist) {
     charybdis_config_t* config = is_left ? &g_charybdis_config_left : &g_charybdis_config_right;
     config->is_dragscroll_enabled = enable;
+    // Residual travel from the previous hold would otherwise have to be undone
+    // before the first tick of this one.
+    g_scroll_buffer_x = 0;
+    g_scroll_buffer_y = 0;
     maybe_update_pointing_device_cpi(config, is_left);
-    
+
     // Persist to EEPROM if explicitly requested (for toggles, not momentary actions)
     if (persist) {
         // Both sides now persist to EEPROM using the dual config system
@@ -331,30 +344,36 @@ static void charybdis_apply_acceleration(report_mouse_t* mouse_report, bool is_l
     mouse_report->y = charybdis_scale_axis(mouse_report->y, factor);
 }
 
+/**
+ * \brief Scale a buffer size calibrated at CHARYBDIS_DRAGSCROLL_DPI to the live CPI.
+ */
+static int32_t charybdis_dragscroll_threshold(charybdis_config_t* config, uint16_t buffer_size) {
+    return (int32_t)buffer_size * get_live_cpi(config) / CHARYBDIS_DRAGSCROLL_DPI;
+}
+
 static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is_left) {
-    static int16_t scroll_buffer_x = 0;
-    static int16_t scroll_buffer_y = 0;
     charybdis_apply_acceleration(mouse_report, is_left);
     if (charybdis_get_pointer_dragscroll_enabled(is_left)) {
+        charybdis_config_t* config = is_left ? &g_charybdis_config_left : &g_charybdis_config_right;
 #    ifdef CHARYBDIS_DRAGSCROLL_REVERSE_X
-        scroll_buffer_x -= mouse_report->x;
+        g_scroll_buffer_x -= mouse_report->x;
 #    else
-        scroll_buffer_x += mouse_report->x;
+        g_scroll_buffer_x += mouse_report->x;
 #    endif // CHARYBDIS_DRAGSCROLL_REVERSE_X
 #    ifdef CHARYBDIS_DRAGSCROLL_REVERSE_Y
-        scroll_buffer_y -= mouse_report->y;
+        g_scroll_buffer_y -= mouse_report->y;
 #    else
-        scroll_buffer_y += mouse_report->y;
+        g_scroll_buffer_y += mouse_report->y;
 #    endif // CHARYBDIS_DRAGSCROLL_REVERSE_Y
         mouse_report->x = 0;
         mouse_report->y = 0;
-        if (abs(scroll_buffer_x) > CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X) {
-            mouse_report->h = scroll_buffer_x > 0 ? 1 : -1;
-            scroll_buffer_x = 0;
+        if (abs(g_scroll_buffer_x) > charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X)) {
+            mouse_report->h = g_scroll_buffer_x > 0 ? 1 : -1;
+            g_scroll_buffer_x = 0;
         }
-        if (abs(scroll_buffer_y) > CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y) {
-            mouse_report->v = scroll_buffer_y > 0 ? 1 : -1;
-            scroll_buffer_y = 0;
+        if (abs(g_scroll_buffer_y) > charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y)) {
+            mouse_report->v = g_scroll_buffer_y > 0 ? 1 : -1;
+            g_scroll_buffer_y = 0;
         }
     }
 }
