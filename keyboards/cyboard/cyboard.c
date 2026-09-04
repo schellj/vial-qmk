@@ -458,7 +458,7 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
 bool is_mouse_record_kb(uint16_t keycode, keyrecord_t* record) {
 #        ifndef NO_CHARYBDIS_KEYCODES
     switch (keycode) {
-        case LEFT_POINTER_DEFAULT_DPI_FORWARD ... POINTER_HOME:
+        case LEFT_POINTER_DEFAULT_DPI_FORWARD ... RIGHT_DRAGSCROLL_MODE_TOGGLE:
             return true;
     }
 #        endif // !NO_CHARYBDIS_KEYCODES

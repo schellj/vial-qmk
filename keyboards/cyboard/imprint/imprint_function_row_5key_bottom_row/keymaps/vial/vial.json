@@ -67,10 +67,6 @@
         {"name": "R_DragScroll_TOG",
          "title": "Toggle right trackball between normal and drag scroll mode",
          "shortName": "RSCT"
-        },
-        {"name": "Ptr_Home",
-         "title": "Move the mouse cursor to the top left corner of the desktop",
-         "shortName": "MHOME"
         }
     ],
     "matrix": {
