@@ -61,6 +61,19 @@
 #        define CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
 #    endif // !CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y
 
+// Minimum spacing between emitted scroll reports. One tick per polling cycle is
+// ~250 events a second, an order of magnitude past what a real wheel produces,
+// and apps stop tracking the stream.
+#    ifndef CHARYBDIS_DRAGSCROLL_INTERVAL_MS
+#        define CHARYBDIS_DRAGSCROLL_INTERVAL_MS 10
+#    endif // !CHARYBDIS_DRAGSCROLL_INTERVAL_MS
+
+// Idle time that releases the axis lock. Chromium latches a scroll gesture to
+// one axis, so stray ticks from the other one can wedge it at a boundary.
+#    ifndef CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS
+#        define CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS 150
+#    endif // !CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS
+
 typedef union {
     uint8_t raw;
     struct {
@@ -92,8 +105,16 @@ static charybdis_config_t g_charybdis_config = {0};
 static charybdis_config_t g_charybdis_config_left = {0};
 static charybdis_config_t g_charybdis_config_right = {0};
 
-static int16_t g_scroll_buffer_x = 0;
-static int16_t g_scroll_buffer_y = 0;
+enum charybdis_scroll_axis {
+    CHARYBDIS_SCROLL_AXIS_NONE = 0,
+    CHARYBDIS_SCROLL_AXIS_V,
+    CHARYBDIS_SCROLL_AXIS_H,
+};
+
+static int16_t  g_scroll_buffer_x    = 0;
+static int16_t  g_scroll_buffer_y    = 0;
+static uint8_t  g_scroll_axis        = CHARYBDIS_SCROLL_AXIS_NONE;
+static uint32_t g_scroll_last_tick   = 0;
 
 // EEPROM write debouncing
 static uint32_t g_eeprom_write_timer = 0;
@@ -289,7 +310,10 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
     // before the first tick of this one.
     g_scroll_buffer_x = 0;
     g_scroll_buffer_y = 0;
-    maybe_update_pointing_device_cpi(config, is_left);
+    g_scroll_axis     = CHARYBDIS_SCROLL_AXIS_NONE;
+    // No CPI update here on purpose: the flag no longer affects CPI, and
+    // reprogramming the sensor mid-motion can leave it reporting nothing until
+    // the next write.
 
     // Persist to EEPROM if explicitly requested (for toggles, not momentary actions)
     if (persist) {
@@ -351,7 +375,25 @@ static int32_t charybdis_dragscroll_threshold(charybdis_config_t* config, uint16
     return (int32_t)buffer_size * get_live_cpi(config) / CHARYBDIS_DRAGSCROLL_DPI;
 }
 
+/**
+ * \brief Take whole ticks out of an axis buffer, leaving the remainder behind.
+ */
+static mouse_hv_report_t charybdis_take_scroll_ticks(int16_t* buffer, int32_t threshold) {
+    if (threshold < 1) {
+        threshold = 1;
+    }
+    int32_t ticks = *buffer / threshold;
+    if (ticks > 127) {
+        ticks = 127;
+    } else if (ticks < -127) {
+        ticks = -127;
+    }
+    *buffer -= (int16_t)(ticks * threshold);
+    return (mouse_hv_report_t)ticks;
+}
+
 static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is_left) {
+    static uint32_t last_scroll_report = 0;
     charybdis_apply_acceleration(mouse_report, is_left);
     if (charybdis_get_pointer_dragscroll_enabled(is_left)) {
         charybdis_config_t* config = is_left ? &g_charybdis_config_left : &g_charybdis_config_right;
@@ -367,13 +409,33 @@ static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is
 #    endif // CHARYBDIS_DRAGSCROLL_REVERSE_Y
         mouse_report->x = 0;
         mouse_report->y = 0;
-        if (abs(g_scroll_buffer_x) > charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X)) {
-            mouse_report->h = g_scroll_buffer_x > 0 ? 1 : -1;
-            g_scroll_buffer_x = 0;
-        }
-        if (abs(g_scroll_buffer_y) > charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y)) {
-            mouse_report->v = g_scroll_buffer_y > 0 ? 1 : -1;
-            g_scroll_buffer_y = 0;
+        if (timer_elapsed32(last_scroll_report) >= CHARYBDIS_DRAGSCROLL_INTERVAL_MS) {
+            last_scroll_report = timer_read32();
+
+            mouse_hv_report_t ticks_h = charybdis_take_scroll_ticks(&g_scroll_buffer_x, charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X));
+            mouse_hv_report_t ticks_v = charybdis_take_scroll_ticks(&g_scroll_buffer_y, charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y));
+
+            if (g_scroll_axis != CHARYBDIS_SCROLL_AXIS_NONE && timer_elapsed32(g_scroll_last_tick) > CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS) {
+                g_scroll_axis = CHARYBDIS_SCROLL_AXIS_NONE;
+            }
+            if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_NONE && (ticks_h != 0 || ticks_v != 0)) {
+                g_scroll_axis = abs(ticks_v) >= abs(ticks_h) ? CHARYBDIS_SCROLL_AXIS_V : CHARYBDIS_SCROLL_AXIS_H;
+            }
+            // Discard rather than hold the off-axis travel, so releasing the
+            // lock does not fire a burst of stale ticks sideways.
+            if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_V) {
+                ticks_h           = 0;
+                g_scroll_buffer_x = 0;
+            } else if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_H) {
+                ticks_v           = 0;
+                g_scroll_buffer_y = 0;
+            }
+
+            if (ticks_h != 0 || ticks_v != 0) {
+                g_scroll_last_tick = timer_read32();
+            }
+            mouse_report->h = ticks_h;
+            mouse_report->v = ticks_v;
         }
     }
 }
