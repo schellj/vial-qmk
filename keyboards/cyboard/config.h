@@ -58,6 +58,12 @@
 //auto mouse layer: moving a trackball temporarily activates the mouse layer
 #define POINTING_DEVICE_AUTO_MOUSE_ENABLE
 #define AUTO_MOUSE_DEFAULT_LAYER 1
+// Idle time that drops the latch. Measured from the last raw trackball motion,
+// not from the emitted report, so drag-scrolling below the tick threshold counts.
+// The layer goes off CYBOARD_AUTO_MOUSE_IDLE_TIME + AUTO_MOUSE_TIME after the
+// last motion, so these two are split to make that sum an even 2s.
+#define CYBOARD_AUTO_MOUSE_IDLE_TIME 1500
+#define AUTO_MOUSE_TIME 500
 
 // The slave half needs the layer state to drive its own layer indicator LEDs.
 #define SPLIT_LAYER_STATE_ENABLE

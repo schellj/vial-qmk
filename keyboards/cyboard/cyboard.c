@@ -25,6 +25,10 @@
 #    include "print.h"
 #endif // CONSOLE_ENABLE
 
+#ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+static uint32_t g_auto_mouse_last_motion = 0;
+#endif // POINTING_DEVICE_AUTO_MOUSE_ENABLE
+
 #ifdef SPLIT_POINTING_ENABLE
 #    ifndef CHARYBDIS_MINIMUM_DEFAULT_DPI
 #        define CHARYBDIS_MINIMUM_DEFAULT_DPI 400
@@ -441,6 +445,11 @@ static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is
 }
 
 report_mouse_t pointing_device_task_combined_kb(report_mouse_t left_report, report_mouse_t right_report) {
+#    ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+        if (left_report.x || left_report.y || left_report.buttons || right_report.x || right_report.y || right_report.buttons) {
+            g_auto_mouse_last_motion = timer_read32();
+        }
+#    endif
         pointing_device_task_charybdis(&left_report, true);
         pointing_device_task_charybdis(&right_report, false);
     return pointing_device_task_combined_user(left_report, right_report);
@@ -781,18 +790,23 @@ bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
 
 #ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
 /**
- * \brief Latch the auto mouse layer on until a key turns it off.
+ * \brief Latch the auto mouse layer on until a key turns it off or it goes idle.
  *
  * The stock activation only holds the layer for AUTO_MOUSE_TIME after the last
  * motion. Toggling instead makes `is_auto_mouse_active()` stay true, which
- * suppresses both the timeout and the non-mouse-keypress reset.
+ * suppresses both the timeout and the non-mouse-keypress reset;
+ * CYBOARD_AUTO_MOUSE_IDLE_TIME then puts a much longer timeout back.
  */
 bool auto_mouse_activation(report_mouse_t mouse_report) {
     static total_mouse_movement_t total = {0};
 
     if (get_auto_mouse_toggle()) {
         total = (total_mouse_movement_t){0};
-        return true;
+        if (timer_elapsed32(g_auto_mouse_last_motion) <= CYBOARD_AUTO_MOUSE_IDLE_TIME) {
+            return true;
+        }
+        auto_mouse_toggle();
+        return false;
     }
     total.x += mouse_report.x;
     total.y += mouse_report.y;
@@ -800,6 +814,7 @@ bool auto_mouse_activation(report_mouse_t mouse_report) {
     total.v += mouse_report.v;
     if (abs(total.x) > AUTO_MOUSE_THRESHOLD || abs(total.y) > AUTO_MOUSE_THRESHOLD || abs(total.h) > AUTO_MOUSE_THRESHOLD || abs(total.v) > AUTO_MOUSE_THRESHOLD || mouse_report.buttons) {
         total = (total_mouse_movement_t){0};
+        g_auto_mouse_last_motion = timer_read32();
         auto_mouse_toggle();
         return true;
     }
