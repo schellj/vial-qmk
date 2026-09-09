@@ -36,33 +36,13 @@ local apps = {
     ['0'] = 'Finder',
 }
 
--- Prefer hs.hotkey: it uses Carbon registration, which keeps working while
--- macOS Secure Input is on (any focused password field enables it, and that
--- silently starves every keyboard event tap). Some combinations cannot be
--- registered because another process already holds them, so those fall back to
--- a tap.
-local tapFallback = {}
-
+-- Bound on hyper, not ctrl: ctrl+1/2/3 are held by another process, so those
+-- could only be caught with an event tap, and macOS Secure Input (any focused
+-- password field) silently starves every tap system-wide. The keyboard firmware
+-- rewrites ctrl+digit to hyper+digit so the physical shortcut is unchanged.
 for key, name in pairs(apps) do
-    local launch = function() hs.application.launchOrFocus(name) end
-    if not hs.hotkey.new({'ctrl'}, key, launch):enable() then
-        tapFallback[hs.keycodes.map[key]] = launch
-    end
+    hs.hotkey.bind(hyper, key, function() hs.application.launchOrFocus(name) end)
 end
-
--- Global so the tap is not garbage collected.
-appLauncherTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(event)
-    if not event:getFlags():containExactly({'ctrl'}) then
-        return false
-    end
-    local launch = tapFallback[event:getKeyCode()]
-    if not launch then
-        return false
-    end
-    launch()
-    return true
-end)
-appLauncherTap:start()
 
 hs.hotkey.bind(hyper, 'f13', warpMouseToWindowCenter)
 hs.hotkey.bind(hyper, 'f14', function() warpMouseToScreen(1) end)

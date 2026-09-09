@@ -488,13 +488,23 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
         debug_charybdis_config_to_console(&g_charybdis_config);
         return false;
     }
-#ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
-    // A key left transparent on the mouse layer already resolves to the layer
-    // below, so releasing the latch here makes it both type and exit.
-    if (record->event.pressed && get_auto_mouse_toggle() && keymap_key_to_keycode(get_auto_mouse_layer(), record->event.key) == KC_TRANSPARENT) {
-        auto_mouse_toggle();
+    // Ctrl+digit is already registered by another process, so Hammerspoon can
+    // only see it through an event tap -- and macOS Secure Input starves every
+    // tap system-wide. Hyper+digit is free, and hs.hotkey registers it with
+    // Carbon, which Secure Input does not affect.
+    if (keycode >= KC_1 && keycode <= KC_0) {
+        const uint8_t mods = get_mods();
+        if ((mods & MOD_MASK_CTRL) && !(mods & ~MOD_MASK_CTRL)) {
+            if (record->event.pressed) {
+                clear_mods();
+                send_keyboard_report();
+                tap_code16(HYPR(keycode));
+                set_mods(mods);
+                send_keyboard_report();
+            }
+            return false;
+        }
     }
-#endif
 #ifdef POINTING_DEVICE_ENABLE
 #ifndef NO_CHARYBDIS_KEYCODES
     switch (keycode) {
