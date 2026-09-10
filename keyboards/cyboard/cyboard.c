@@ -492,26 +492,54 @@ static void debug_charybdis_config_to_console(charybdis_config_t* config) {
 #    endif // CONSOLE_ENABLE
 }
 
+/**
+ * \brief What a ctrl chord sends instead, or KC_NO to pass it through.
+ *
+ * Ctrl+digit is already registered by another process on the host, so
+ * Hammerspoon can only see it through an event tap -- and macOS Secure Input
+ * starves every tap system-wide. Hyper+digit is free and registers with Carbon,
+ * which Secure Input does not affect.
+ */
+static uint16_t cyboard_ctrl_rewrite(uint16_t keycode) {
+    if (keycode >= KC_1 && keycode <= KC_0) {
+        return HYPR(keycode);
+    }
+    return KC_NO;
+}
+
 bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
     if (!process_record_user(keycode, record)) {
         debug_charybdis_config_to_console(&g_charybdis_config);
         return false;
     }
-    // Ctrl+digit is already registered by another process, so Hammerspoon can
-    // only see it through an event tap -- and macOS Secure Input starves every
-    // tap system-wide. Hyper+digit is free, and hs.hotkey registers it with
-    // Carbon, which Secure Input does not affect.
-    if (keycode >= KC_1 && keycode <= KC_0) {
+    // Held across calls so the replacement can auto-repeat, and so the
+    // suppressed ctrl is handed back for the next chord -- but not if ctrl was
+    // let go first, which would leave it stuck down.
+    static uint16_t rewrite_held = KC_NO;
+    static uint8_t  rewrite_mods = 0;
+
+    if (!record->event.pressed) {
+        if (keycode == KC_LEFT_CTRL || keycode == KC_RIGHT_CTRL) {
+            rewrite_mods &= ~MOD_BIT(keycode);
+        } else if (rewrite_held != KC_NO && cyboard_ctrl_rewrite(keycode) == rewrite_held) {
+            unregister_code16(rewrite_held);
+            rewrite_held = KC_NO;
+            set_mods(get_mods() | rewrite_mods);
+            send_keyboard_report();
+            return false;
+        }
+    } else if (rewrite_held == KC_NO) {
         const uint8_t mods = get_mods();
         if ((mods & MOD_MASK_CTRL) && !(mods & ~MOD_MASK_CTRL)) {
-            if (record->event.pressed) {
+            const uint16_t replacement = cyboard_ctrl_rewrite(keycode);
+            if (replacement != KC_NO) {
+                rewrite_held = replacement;
+                rewrite_mods = mods;
                 clear_mods();
                 send_keyboard_report();
-                tap_code16(HYPR(keycode));
-                set_mods(mods);
-                send_keyboard_report();
+                register_code16(replacement);
+                return false;
             }
-            return false;
         }
     }
 #ifdef POINTING_DEVICE_ENABLE
