@@ -50,7 +50,7 @@ static uint32_t g_auto_mouse_last_motion = 0;
 // longer reprograms the sensor, so the thresholds are scaled by the ratio of the
 // live CPI to this value instead.
 #    ifndef CHARYBDIS_DRAGSCROLL_DPI
-#        define CHARYBDIS_DRAGSCROLL_DPI 100
+#        define CHARYBDIS_DRAGSCROLL_DPI 156
 #    endif // CHARYBDIS_DRAGSCROLL_DPI
 
 #    ifndef CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
@@ -115,10 +115,11 @@ enum charybdis_scroll_axis {
     CHARYBDIS_SCROLL_AXIS_H,
 };
 
-static int16_t  g_scroll_buffer_x    = 0;
-static int16_t  g_scroll_buffer_y    = 0;
-static uint8_t  g_scroll_axis        = CHARYBDIS_SCROLL_AXIS_NONE;
-static uint32_t g_scroll_last_tick   = 0;
+// Indexed by is_left. In 1/256ths of a sensor count, so scroll acceleration
+// keeps its fraction.
+static int32_t  g_scroll_buffer[2] = {0};
+static uint8_t  g_scroll_axis      = CHARYBDIS_SCROLL_AXIS_NONE;
+static uint32_t g_scroll_last_tick = 0;
 
 // EEPROM write debouncing
 static uint32_t g_eeprom_write_timer = 0;
@@ -299,8 +300,10 @@ void charybdis_set_pointer_sniping_enabled(bool enable, bool is_left) {
 
 
 bool charybdis_get_pointer_dragscroll_enabled(bool is_left) {
-    charybdis_config_t* config = is_left ? &g_charybdis_config_left : &g_charybdis_config_right;
-    return config->is_dragscroll_enabled;
+    if (is_left) {
+        return true;
+    }
+    return g_charybdis_config_right.is_dragscroll_enabled;
 }
 
 void charybdis_set_pointer_dragscroll_enabled(bool enable, bool is_left) {
@@ -312,9 +315,8 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
     config->is_dragscroll_enabled = enable;
     // Residual travel from the previous hold would otherwise have to be undone
     // before the first tick of this one.
-    g_scroll_buffer_x = 0;
-    g_scroll_buffer_y = 0;
-    g_scroll_axis     = CHARYBDIS_SCROLL_AXIS_NONE;
+    g_scroll_buffer[is_left] = 0;
+    g_scroll_axis            = CHARYBDIS_SCROLL_AXIS_NONE;
     // No CPI update here on purpose: the flag no longer affects CPI, and
     // reprogramming the sensor mid-motion can leave it reporting nothing until
     // the next write.
@@ -329,17 +331,33 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
  *
  * Implement drag-scroll.
  */
-// Pointer acceleration, in 8.8 fixed point: reports slower than the threshold
-// pass through untouched, faster ones are scaled by 1 + gain per unit of speed
+// Pointer and scroll acceleration, in 8.8 fixed point: reports slower than the
+// threshold keep a multiplier of 1, faster ones get 1 + gain per unit of speed
 // above it, up to the maximum multiplier.
 #    ifndef CYBOARD_ACCEL_THRESHOLD
 #        define CYBOARD_ACCEL_THRESHOLD 4
 #    endif
 #    ifndef CYBOARD_ACCEL_GAIN
-#        define CYBOARD_ACCEL_GAIN 58
+#        define CYBOARD_ACCEL_GAIN 56
 #    endif
 #    ifndef CYBOARD_ACCEL_MAX
-#        define CYBOARD_ACCEL_MAX 1024
+#        define CYBOARD_ACCEL_MAX 1585
+#    endif
+#    ifndef CYBOARD_SCROLL_ACCEL_THRESHOLD
+#        define CYBOARD_SCROLL_ACCEL_THRESHOLD 4
+#    endif
+#    ifndef CYBOARD_SCROLL_ACCEL_GAIN
+#        define CYBOARD_SCROLL_ACCEL_GAIN 38
+#    endif
+#    ifndef CYBOARD_SCROLL_ACCEL_MAX
+#        define CYBOARD_SCROLL_ACCEL_MAX 725
+#    endif
+
+// Base sensitivity, in 8.8 fixed point, applied on top of the acceleration
+// multiplier. The sensor only sets CPI in steps of 100, too coarse for fine
+// adjustments, so the gain is applied here instead.
+#    ifndef CYBOARD_SENSITIVITY
+#        define CYBOARD_SENSITIVITY 206
 #    endif
 
 #    ifdef MOUSE_EXTENDED_REPORT
@@ -348,28 +366,41 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
 #        define CYBOARD_ACCEL_REPORT_MAX 127
 #    endif
 
-static mouse_xy_report_t charybdis_scale_axis(mouse_xy_report_t value, uint32_t factor) {
-    int32_t scaled = ((int32_t)value * (int32_t)factor) / 256;
-    if (scaled > CYBOARD_ACCEL_REPORT_MAX) scaled = CYBOARD_ACCEL_REPORT_MAX;
-    if (scaled < -CYBOARD_ACCEL_REPORT_MAX) scaled = -CYBOARD_ACCEL_REPORT_MAX;
+// The fraction a report rounds away carries into the next one, otherwise a
+// gain above 1 would never move a single-count report past 1.
+static mouse_xy_report_t charybdis_scale_axis(mouse_xy_report_t value, uint32_t factor, int32_t* remainder) {
+    const int32_t total  = (int32_t)value * (int32_t)factor + *remainder;
+    int32_t       scaled = total / 256;
+    *remainder           = total - scaled * 256;
+    if (scaled > CYBOARD_ACCEL_REPORT_MAX || scaled < -CYBOARD_ACCEL_REPORT_MAX) {
+        scaled     = scaled > 0 ? CYBOARD_ACCEL_REPORT_MAX : -CYBOARD_ACCEL_REPORT_MAX;
+        *remainder = 0;
+    }
     return (mouse_xy_report_t)scaled;
 }
 
+static uint32_t cyboard_accel_factor(int32_t speed, int32_t threshold, uint32_t gain, uint32_t max) {
+    uint32_t factor = 256;
+    if (speed > threshold) {
+        factor += (uint32_t)(speed - threshold) * gain;
+        if (factor > max) {
+            factor = max;
+        }
+    }
+    return factor;
+}
+
 static void charybdis_apply_acceleration(report_mouse_t* mouse_report, bool is_left) {
-    // Drag-scroll and sniping both want the raw, unscaled deltas.
+    static int32_t remainder[2][2] = {{0}};
+
+    // Drag-scroll applies its own acceleration; sniping wants the raw deltas.
     if (charybdis_get_pointer_dragscroll_enabled(is_left) || charybdis_get_pointer_sniping_enabled(is_left)) {
         return;
     }
-    const int16_t speed = abs(mouse_report->x) + abs(mouse_report->y);
-    if (speed <= CYBOARD_ACCEL_THRESHOLD) {
-        return;
-    }
-    uint32_t factor = 256 + (uint32_t)(speed - CYBOARD_ACCEL_THRESHOLD) * CYBOARD_ACCEL_GAIN;
-    if (factor > CYBOARD_ACCEL_MAX) {
-        factor = CYBOARD_ACCEL_MAX;
-    }
-    mouse_report->x = charybdis_scale_axis(mouse_report->x, factor);
-    mouse_report->y = charybdis_scale_axis(mouse_report->y, factor);
+    uint32_t factor = cyboard_accel_factor(abs(mouse_report->x) + abs(mouse_report->y), CYBOARD_ACCEL_THRESHOLD, CYBOARD_ACCEL_GAIN, CYBOARD_ACCEL_MAX);
+    factor          = factor * CYBOARD_SENSITIVITY / 256;
+    mouse_report->x = charybdis_scale_axis(mouse_report->x, factor, &remainder[is_left][0]);
+    mouse_report->y = charybdis_scale_axis(mouse_report->y, factor, &remainder[is_left][1]);
 }
 
 /**
@@ -382,65 +413,76 @@ static int32_t charybdis_dragscroll_threshold(charybdis_config_t* config, uint16
 /**
  * \brief Take whole ticks out of an axis buffer, leaving the remainder behind.
  */
-static mouse_hv_report_t charybdis_take_scroll_ticks(int16_t* buffer, int32_t threshold) {
+static mouse_hv_report_t charybdis_take_scroll_ticks(int32_t* buffer, int32_t threshold) {
     if (threshold < 1) {
         threshold = 1;
     }
+    threshold *= 256;
     int32_t ticks = *buffer / threshold;
     if (ticks > 127) {
         ticks = 127;
     } else if (ticks < -127) {
         ticks = -127;
     }
-    *buffer -= (int16_t)(ticks * threshold);
+    *buffer -= ticks * threshold;
     return (mouse_hv_report_t)ticks;
 }
 
+// The left ball only scrolls horizontally and the right only vertically; the
+// other axis of each is discarded.
 static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is_left) {
-    static uint32_t last_scroll_report = 0;
+    static uint32_t last_scroll_report[2] = {0};
     charybdis_apply_acceleration(mouse_report, is_left);
-    if (charybdis_get_pointer_dragscroll_enabled(is_left)) {
-        charybdis_config_t* config = is_left ? &g_charybdis_config_left : &g_charybdis_config_right;
+    if (!charybdis_get_pointer_dragscroll_enabled(is_left)) {
+        return;
+    }
+    charybdis_config_t* config = is_left ? &g_charybdis_config_left : &g_charybdis_config_right;
+    const uint8_t       axis   = is_left ? CHARYBDIS_SCROLL_AXIS_H : CHARYBDIS_SCROLL_AXIS_V;
+    int32_t             travel;
+    uint16_t            buffer_size;
+    if (is_left) {
+        travel      = mouse_report->x;
+        buffer_size = CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X;
 #    ifdef CHARYBDIS_DRAGSCROLL_REVERSE_X
-        g_scroll_buffer_x -= mouse_report->x;
-#    else
-        g_scroll_buffer_x += mouse_report->x;
+        travel = -travel;
 #    endif // CHARYBDIS_DRAGSCROLL_REVERSE_X
+    } else {
+        travel      = mouse_report->y;
+        buffer_size = CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y;
 #    ifdef CHARYBDIS_DRAGSCROLL_REVERSE_Y
-        g_scroll_buffer_y -= mouse_report->y;
-#    else
-        g_scroll_buffer_y += mouse_report->y;
+        travel = -travel;
 #    endif // CHARYBDIS_DRAGSCROLL_REVERSE_Y
-        mouse_report->x = 0;
-        mouse_report->y = 0;
-        if (timer_elapsed32(last_scroll_report) >= CHARYBDIS_DRAGSCROLL_INTERVAL_MS) {
-            last_scroll_report = timer_read32();
+    }
+    g_scroll_buffer[is_left] += travel * (int32_t)cyboard_accel_factor(abs(travel), CYBOARD_SCROLL_ACCEL_THRESHOLD, CYBOARD_SCROLL_ACCEL_GAIN, CYBOARD_SCROLL_ACCEL_MAX);
+    mouse_report->x = 0;
+    mouse_report->y = 0;
 
-            mouse_hv_report_t ticks_h = charybdis_take_scroll_ticks(&g_scroll_buffer_x, charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_X));
-            mouse_hv_report_t ticks_v = charybdis_take_scroll_ticks(&g_scroll_buffer_y, charybdis_dragscroll_threshold(config, CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y));
+    if (timer_elapsed32(last_scroll_report[is_left]) < CHARYBDIS_DRAGSCROLL_INTERVAL_MS) {
+        return;
+    }
+    last_scroll_report[is_left] = timer_read32();
 
-            if (g_scroll_axis != CHARYBDIS_SCROLL_AXIS_NONE && timer_elapsed32(g_scroll_last_tick) > CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS) {
-                g_scroll_axis = CHARYBDIS_SCROLL_AXIS_NONE;
-            }
-            if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_NONE && (ticks_h != 0 || ticks_v != 0)) {
-                g_scroll_axis = abs(ticks_v) >= abs(ticks_h) ? CHARYBDIS_SCROLL_AXIS_V : CHARYBDIS_SCROLL_AXIS_H;
-            }
-            // Discard rather than hold the off-axis travel, so releasing the
-            // lock does not fire a burst of stale ticks sideways.
-            if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_V) {
-                ticks_h           = 0;
-                g_scroll_buffer_x = 0;
-            } else if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_H) {
-                ticks_v           = 0;
-                g_scroll_buffer_y = 0;
-            }
-
-            if (ticks_h != 0 || ticks_v != 0) {
-                g_scroll_last_tick = timer_read32();
-            }
-            mouse_report->h = ticks_h;
-            mouse_report->v = ticks_v;
-        }
+    mouse_hv_report_t ticks = charybdis_take_scroll_ticks(&g_scroll_buffer[is_left], charybdis_dragscroll_threshold(config, buffer_size));
+    if (g_scroll_axis != CHARYBDIS_SCROLL_AXIS_NONE && timer_elapsed32(g_scroll_last_tick) > CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS) {
+        g_scroll_axis = CHARYBDIS_SCROLL_AXIS_NONE;
+    }
+    if (ticks == 0) {
+        return;
+    }
+    if (g_scroll_axis == CHARYBDIS_SCROLL_AXIS_NONE) {
+        g_scroll_axis = axis;
+    }
+    // Discard rather than hold the other ball's travel while it is locked out,
+    // so releasing the lock does not fire a burst of stale ticks.
+    if (g_scroll_axis != axis) {
+        g_scroll_buffer[is_left] = 0;
+        return;
+    }
+    g_scroll_last_tick = timer_read32();
+    if (is_left) {
+        mouse_report->h = ticks;
+    } else {
+        mouse_report->v = ticks;
     }
 }
 
@@ -542,6 +584,14 @@ bool process_record_kb(uint16_t keycode, keyrecord_t* record) {
             }
         }
     }
+#ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+    // A key left transparent on the mouse layer exits the layer. `keycode` has
+    // already resolved through to the layer below, so letting the press carry on
+    // types that key as well.
+    if (record->event.pressed && get_auto_mouse_toggle() && keymap_key_to_keycode(get_auto_mouse_layer(), record->event.key) == KC_TRANSPARENT) {
+        layer_off(get_auto_mouse_layer());
+    }
+#endif // POINTING_DEVICE_AUTO_MOUSE_ENABLE
 #ifdef POINTING_DEVICE_ENABLE
 #ifndef NO_CHARYBDIS_KEYCODES
     switch (keycode) {
@@ -705,7 +755,7 @@ void keyboard_post_init_kb(void) {
 #    ifdef CHARYBDIS_CONFIG_DUAL_SYNC
     transaction_register_rpc(RPC_ID_KB_CONFIG_DUAL_SYNC, charybdis_config_dual_sync_handler);
 #    endif
-#    ifdef POINTING_DEVICE_AUTO_MOUSE_ENABLE
+#    if defined(POINTING_DEVICE_AUTO_MOUSE_ENABLE) && defined(CYBOARD_AUTO_MOUSE_ON_MOTION)
     // Not enabled by default: the auto mouse context initializes is_enabled to false.
     set_auto_mouse_enable(true);
 #    endif
@@ -823,14 +873,15 @@ bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
  * The stock activation only holds the layer for AUTO_MOUSE_TIME after the last
  * motion. Toggling instead makes `is_auto_mouse_active()` stay true, which
  * suppresses both the timeout and the non-mouse-keypress reset;
- * CYBOARD_AUTO_MOUSE_IDLE_TIME then puts a much longer timeout back.
+ * CYBOARD_AUTO_MOUSE_IDLE_TIME then puts a longer timeout back, or 0 leaves the
+ * layer latched until a key transparent on it is pressed.
  */
 bool auto_mouse_activation(report_mouse_t mouse_report) {
     static total_mouse_movement_t total = {0};
 
     if (get_auto_mouse_toggle()) {
         total = (total_mouse_movement_t){0};
-        if (timer_elapsed32(g_auto_mouse_last_motion) <= CYBOARD_AUTO_MOUSE_IDLE_TIME) {
+        if (CYBOARD_AUTO_MOUSE_IDLE_TIME == 0 || timer_elapsed32(g_auto_mouse_last_motion) <= CYBOARD_AUTO_MOUSE_IDLE_TIME) {
             return true;
         }
         auto_mouse_toggle();

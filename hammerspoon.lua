@@ -44,6 +44,29 @@ for key, name in pairs(apps) do
     hs.hotkey.bind(hyper, key, function() hs.application.launchOrFocus(name) end)
 end
 
+local imprintVendorID = 0x4359
+local imprintProductID = 0
+
+-- The keyboard firmware applies its own pointer acceleration, so macOS's must be
+-- off. The property is per device and resets on every reconnect.
+local function disableImprintPointerAcceleration()
+    hs.task.new('/usr/bin/hidutil', nil, {
+        'property',
+        '--matching', string.format('{"VendorID":%d,"ProductID":%d}', imprintVendorID, imprintProductID),
+        '--set', '{"HIDMouseAcceleration":-1,"HIDUseLinearScalingMouseAcceleration":1}',
+    }):start()
+end
+
+disableImprintPointerAcceleration()
+
+-- The HID services appear a moment after the USB device does.
+imprintUsbWatcher = hs.usb.watcher.new(function(event)
+    if event.eventType == 'added' and event.vendorID == imprintVendorID and event.productID == imprintProductID then
+        hs.timer.doAfter(2, disableImprintPointerAcceleration)
+    end
+end)
+imprintUsbWatcher:start()
+
 hs.hotkey.bind(hyper, 'f13', warpMouseToWindowCenter)
 hs.hotkey.bind(hyper, 'f14', function() warpMouseToScreen(1) end)
 hs.hotkey.bind(hyper, 'f15', function() warpMouseToScreen(2) end)
