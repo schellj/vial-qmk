@@ -4,12 +4,20 @@ import re
 import sys
 
 REPO = os.path.dirname(os.path.abspath(__file__))
-KEYBOARD = os.path.join(REPO, 'keyboards/cyboard/imprint/imprint_function_row_5key_bottom_row')
+
+# Both boards share one matrix, so a .vil exported from either fits both.
+BOARDS = {
+    '2key': ('imprint_function_row_2key_bottom_row', 'LAYOUT_fun'),
+    '5key': ('imprint_function_row_5key_bottom_row', 'LAYOUT_fun_full_bottom_row'),
+}
+if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] not in BOARDS):
+    sys.exit('usage: vil2keymap.py [' + '|'.join(BOARDS) + ']')
+BOARD, MACRO = BOARDS[sys.argv[1] if len(sys.argv) == 2 else '2key']
+KEYBOARD = os.path.join(REPO, 'keyboards/cyboard/imprint', BOARD)
 
 VIL = os.path.join(REPO, 'cyboard-imprint-custom.vil')
 INFO = os.path.join(KEYBOARD, 'info.json')
 OUT = os.path.join(KEYBOARD, 'keymaps/vial/keymap.c')
-MACRO = 'LAYOUT_fun_full_bottom_row'
 
 ALIASES = {
     'KC_BSLASH': 'KC_BSLS',
@@ -84,7 +92,7 @@ lost = []
 for index, layer in enumerate(layers):
     for r, row in enumerate(layer):
         for c, code in enumerate(row):
-            if isinstance(code, str) and code not in ('KC_NO',) and (r, c) not in used:
+            if isinstance(code, str) and code not in ('KC_NO', 'KC_TRNS') and (r, c) not in used:
                 lost.append((index, r, c, code))
 if lost:
     sys.exit('keys outside the layout macro: ' + repr(lost[:10]))
@@ -117,4 +125,4 @@ with open(OUT, 'w') as out:
     out.write(',\n\n'.join(body))
     out.write('\n};\n')
 
-print('layers:', len(layers), 'keys per layer:', len(positions))
+print(BOARD, 'layers:', len(layers), 'keys per layer:', len(positions))
