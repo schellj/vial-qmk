@@ -6,67 +6,67 @@
     "customKeycodes": [
         {"name": "L_DPI_INC",
          "title": "Increase left trackball sensitivity",
-         "shortName": "LEFT_POINTER_DEFAULT_DPI_FORWARD"
+         "shortName": "LDPUP"
         },
         {"name": "L_DPI_DEC",
          "title": "Decrease left trackball sensitivity",
-         "shortName": "LEFT_POINTER_DEFAULT_DPI_REVERSE"
+         "shortName": "LDPDN"
         },
         {"name": "L_SNP_INC",
          "title": "Increase left trackball sensitivity when in sniping mode",
-         "shortName": "LEFT_POINTER_SNIPING_DPI_FORWARD"
+         "shortName": "LSNUP"
         },
         {"name": "L_SNP_DEC",
          "title": "Decrease left trackball sensitivity when in sniping mode",
-         "shortName": "LEFT_POINTER_SNIPING_DPI_REVERSE"
+         "shortName": "LSNDN"
         },
         {"name": "L_Snipe",
          "title": "Reduce left trackball sensitivity while held",
-         "shortName": "LEFT_SNIPING_MODE"
+         "shortName": "LSN"
         },
         {"name": "L_SNP_TOG",
          "title": "Toggle left trackball between normal and sniping mode",
-         "shortName": "LEFT_SNIPING_MODE_TOGGLE"
+         "shortName": "LSNT"
         },
         {"name": "L_DragScroll",
          "title": "Make left trackball behave as a scroll wheel while held",
-         "shortName": "LEFT_DRAGSCROLL_MODE"
+         "shortName": "LSC"
         },
         {"name": "L_DragScroll_TOG",
          "title": "Toggle left trackball between normal and drag scroll mode",
-         "shortName": "LEFT_DRAGSCROLL_MODE_TOGGLE"
+         "shortName": "LSCT"
         },
         {"name": "R_DPI_INC",
          "title": "Increase trackball sensitivity on right hand",
-         "shortName": "RIGHT_POINTER_DEFAULT_DPI_FORWARD"
+         "shortName": "RDPUP"
         },
         {"name": "R_DPI_DEC",
          "title": "Decrease trackball sensitivity on right hand",
-         "shortName": "RIGHT_POINTER_DEFAULT_DPI_REVERSE"
+         "shortName": "RDPDN"
         },
         {"name": "R_SNP_INC",
          "title": "Increase right trackball sensitivity when in sniping mode",
-         "shortName": "RIGHT_POINTER_SNIPING_DPI_FORWARD"
+         "shortName": "RSNUP"
         },
         {"name": "R_SNP_DEC",
          "title": "Decrease right trackball sensitivity when in sniping mode",
-         "shortName": "RIGHT_POINTER_SNIPING_DPI_REVERSE"
+         "shortName": "RSNDN"
         },
         {"name": "R_Snipe",
          "title": "Reduce right trackball sensitivity while held",
-         "shortName": "RIGHT_SNIPING_MODE"
+         "shortName": "RSN"
         },
         {"name": "R_SNP_TOG",
          "title": "Toggle right trackball between normal and sniping mode",
-         "shortName": "RIGHT_SNIPING_MODE_TOGGLE"
+         "shortName": "RSNT"
         },
         {"name": "R_DragScroll",
          "title": "Make right trackball behave as a scroll wheel while held",
-         "shortName": "RIGHT_DRAGSCROLL_MODE"
+         "shortName": "RSC"
         },
         {"name": "R_DragScroll_TOG",
          "title": "Toggle right trackball between normal and drag scroll mode",
-         "shortName": "RIGHT_DRAGSCROLL_MODE_TOGGLE"
+         "shortName": "RSCT"
         }
     ],
     "matrix": {
