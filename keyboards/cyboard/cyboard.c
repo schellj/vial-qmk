@@ -50,7 +50,7 @@ static uint32_t g_auto_mouse_last_motion = 0;
 // longer reprograms the sensor, so the thresholds are scaled by the ratio of the
 // live CPI to this value instead.
 #    ifndef CHARYBDIS_DRAGSCROLL_DPI
-#        define CHARYBDIS_DRAGSCROLL_DPI 156
+#        define CHARYBDIS_DRAGSCROLL_DPI 234
 #    endif // CHARYBDIS_DRAGSCROLL_DPI
 
 #    ifndef CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
@@ -65,12 +65,18 @@ static uint32_t g_auto_mouse_last_motion = 0;
 #        define CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y CHARYBDIS_DRAGSCROLL_BUFFER_SIZE
 #    endif // !CHARYBDIS_DRAGSCROLL_BUFFER_SIZE_Y
 
-// Minimum spacing between emitted scroll reports. One tick per polling cycle is
-// ~250 events a second, an order of magnitude past what a real wheel produces,
-// and apps stop tracking the stream.
+// Each report carries at most one tick, because the host's Hammerspoon tap
+// rewrites every wheel event to exactly one line and cannot see tick counts.
+// The interval therefore sets the top scroll speed.
 #    ifndef CHARYBDIS_DRAGSCROLL_INTERVAL_MS
-#        define CHARYBDIS_DRAGSCROLL_INTERVAL_MS 10
+#        define CHARYBDIS_DRAGSCROLL_INTERVAL_MS 4
 #    endif // !CHARYBDIS_DRAGSCROLL_INTERVAL_MS
+
+// Ticks queued beyond this much draining time are dropped, so a hard flick
+// does not keep scrolling after the ball stops.
+#    ifndef CHARYBDIS_DRAGSCROLL_MAX_BACKLOG_MS
+#        define CHARYBDIS_DRAGSCROLL_MAX_BACKLOG_MS 150
+#    endif // !CHARYBDIS_DRAGSCROLL_MAX_BACKLOG_MS
 
 // Idle time that releases the axis lock. Chromium latches a scroll gesture to
 // one axis, so stray ticks from the other one can wedge it at a boundary.
@@ -338,7 +344,7 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
 #        define CYBOARD_ACCEL_THRESHOLD 4
 #    endif
 #    ifndef CYBOARD_ACCEL_GAIN
-#        define CYBOARD_ACCEL_GAIN 56
+#        define CYBOARD_ACCEL_GAIN 73
 #    endif
 #    ifndef CYBOARD_ACCEL_MAX
 #        define CYBOARD_ACCEL_MAX 1585
@@ -347,7 +353,7 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
 #        define CYBOARD_SCROLL_ACCEL_THRESHOLD 4
 #    endif
 #    ifndef CYBOARD_SCROLL_ACCEL_GAIN
-#        define CYBOARD_SCROLL_ACCEL_GAIN 38
+#        define CYBOARD_SCROLL_ACCEL_GAIN 19
 #    endif
 #    ifndef CYBOARD_SCROLL_ACCEL_MAX
 #        define CYBOARD_SCROLL_ACCEL_MAX 725
@@ -357,7 +363,7 @@ void charybdis_set_pointer_dragscroll_enabled_advanced(bool enable, bool is_left
 // multiplier. The sensor only sets CPI in steps of 100, too coarse for fine
 // adjustments, so the gain is applied here instead.
 #    ifndef CYBOARD_SENSITIVITY
-#        define CYBOARD_SENSITIVITY 206
+#        define CYBOARD_SENSITIVITY 144
 #    endif
 
 #    ifdef MOUSE_EXTENDED_REPORT
@@ -411,21 +417,27 @@ static int32_t charybdis_dragscroll_threshold(charybdis_config_t* config, uint16
 }
 
 /**
- * \brief Take whole ticks out of an axis buffer, leaving the remainder behind.
+ * \brief Take at most one tick out of an axis buffer, capping the backlog.
  */
-static mouse_hv_report_t charybdis_take_scroll_ticks(int32_t* buffer, int32_t threshold) {
+static mouse_hv_report_t charybdis_take_scroll_tick(int32_t* buffer, int32_t threshold) {
     if (threshold < 1) {
         threshold = 1;
     }
     threshold *= 256;
-    int32_t ticks = *buffer / threshold;
-    if (ticks > 127) {
-        ticks = 127;
-    } else if (ticks < -127) {
-        ticks = -127;
+    const int32_t max_backlog = threshold * (CHARYBDIS_DRAGSCROLL_MAX_BACKLOG_MS / CHARYBDIS_DRAGSCROLL_INTERVAL_MS);
+    if (*buffer > max_backlog) {
+        *buffer = max_backlog;
+    } else if (*buffer < -max_backlog) {
+        *buffer = -max_backlog;
     }
-    *buffer -= ticks * threshold;
-    return (mouse_hv_report_t)ticks;
+    int32_t tick = 0;
+    if (*buffer >= threshold) {
+        tick = 1;
+    } else if (*buffer <= -threshold) {
+        tick = -1;
+    }
+    *buffer -= tick * threshold;
+    return (mouse_hv_report_t)tick;
 }
 
 // The left ball only scrolls horizontally and the right only vertically; the
@@ -462,7 +474,7 @@ static void pointing_device_task_charybdis(report_mouse_t* mouse_report, bool is
     }
     last_scroll_report[is_left] = timer_read32();
 
-    mouse_hv_report_t ticks = charybdis_take_scroll_ticks(&g_scroll_buffer[is_left], charybdis_dragscroll_threshold(config, buffer_size));
+    mouse_hv_report_t ticks = charybdis_take_scroll_tick(&g_scroll_buffer[is_left], charybdis_dragscroll_threshold(config, buffer_size));
     if (g_scroll_axis != CHARYBDIS_SCROLL_AXIS_NONE && timer_elapsed32(g_scroll_last_tick) > CHARYBDIS_DRAGSCROLL_AXIS_RELEASE_MS) {
         g_scroll_axis = CHARYBDIS_SCROLL_AXIS_NONE;
     }

@@ -67,6 +67,39 @@ imprintUsbWatcher = hs.usb.watcher.new(function(event)
 end)
 imprintUsbWatcher:start()
 
+-- macOS's scroll curve cannot be turned off per device; it ramps each wheel tick
+-- from a fraction of a line up to several. The firmware sends one tick per event
+-- and does its own acceleration, so every wheel event becomes exactly one line.
+-- Trackpad scrolls are continuous and pass through untouched. This also affects
+-- any other wheel mouse, since a tap cannot tell which device an event came from.
+local scrollPixelsPerLine = 10
+
+local function oneLineScroll(e, lineProp, fixedProp, pointProp)
+    local delta = e:getProperty(fixedProp)
+    local line = delta > 0 and 1 or (delta < 0 and -1 or 0)
+    e:setProperty(lineProp, line)
+    e:setProperty(fixedProp, line)
+    e:setProperty(pointProp, line * scrollPixelsPerLine)
+end
+
+local scrollProps = hs.eventtap.event.properties
+wheelScrollTap = hs.eventtap.new({ hs.eventtap.event.types.scrollWheel }, function(e)
+    if e:getProperty(scrollProps.scrollWheelEventIsContinuous) ~= 0 then
+        return false
+    end
+    oneLineScroll(e, scrollProps.scrollWheelEventDeltaAxis1, scrollProps.scrollWheelEventFixedPtDeltaAxis1, scrollProps.scrollWheelEventPointDeltaAxis1)
+    oneLineScroll(e, scrollProps.scrollWheelEventDeltaAxis2, scrollProps.scrollWheelEventFixedPtDeltaAxis2, scrollProps.scrollWheelEventPointDeltaAxis2)
+    return false
+end)
+wheelScrollTap:start()
+
+-- macOS disables a tap whose callback is ever too slow.
+wheelScrollTapWatchdog = hs.timer.doEvery(5, function()
+    if not wheelScrollTap:isEnabled() then
+        wheelScrollTap:start()
+    end
+end)
+
 hs.hotkey.bind(hyper, 'f13', warpMouseToWindowCenter)
 hs.hotkey.bind(hyper, 'f14', function() warpMouseToScreen(1) end)
 hs.hotkey.bind(hyper, 'f15', function() warpMouseToScreen(2) end)
